@@ -2,7 +2,7 @@ import os
 import re
 from dotenv import load_dotenv
 
-from utils import authenticate
+from utils import authenticate, media_folder, build_caption, build_usertags, save_metadata
 
 load_dotenv()
 ACCOUNT_USERNAME = os.environ.get("USERNAME")
@@ -80,7 +80,8 @@ def repost_reel(cl, username, code):
         media_pk =  cl.media_pk_from_code(code)
         media_info = cl.media_info(media_pk)
 
-        media_path = cl.video_download(media_info.id)
+        folder = media_folder("reels", code)
+        media_path = cl.video_download(media_info.pk, folder=folder)
         print(f"Downloaded Reel to {media_path}")
 
 
@@ -90,10 +91,14 @@ def repost_reel(cl, username, code):
 
         media = cl.clip_upload(
             media_path,
-            caption=meta["caption_text"]
+            caption=build_caption(media_info),        # original caption + credits
+            usertags=build_usertags(media_info),      # original tags + creator
+            location=media_info.location,
         )
-        print("✅ Reel posted with metadata!")
-        print(f"Reel URL: https://www.instagram.com/reel/{media.code}/")
+        reel_url = f"https://www.instagram.com/reel/{media.code}/"
+        save_metadata(folder, media_info, {"type": "reel", "url": reel_url})
+        print("✅ Reel posted with credits and metadata!")
+        print(f"Reel URL: {reel_url}")
 
 
     except Exception as e:

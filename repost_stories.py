@@ -4,7 +4,7 @@ import time
 import random
 from dotenv import load_dotenv
 
-from utils import authenticate, get_stories_from_user
+from utils import authenticate, get_stories_from_user, media_folder
 
 
 
@@ -59,7 +59,7 @@ def repost_story(cl, story):
     """
 
     # Download the story media
-    media_path = cl.story_download(story.pk)
+    media_path = cl.story_download(story.pk, folder=media_folder("stories", story.pk))
     print(f"Downloaded story to {media_path}")
 
     # Safely get caption if it exists, else use empty string

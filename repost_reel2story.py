@@ -1,78 +1,72 @@
 import os
 from dotenv import load_dotenv
-from moviepy.editor import VideoFileClip
+from moviepy import VideoFileClip
+from instagrapi.types import StoryMedia
 
 
-from utils import authenticate, split_video_for_stories
+from utils import authenticate, media_folder, build_story_credits, save_metadata
 
 load_dotenv()
 ACCOUNT_USERNAME = os.environ.get("USERNAME")
 
 
+INTRO_DURATION = 20  # seconds of the reel to post as a story teaser
+
+
 def repost_reel(cl, username, code):
     """
-    Télécharge un Reel spécifique d'un utilisateur et le republie.
+    Download a user's Reel and post its first INTRO_DURATION seconds to the
+    story, with a reel sticker linking to the full Reel.
 
-    :param cl: Instance de l'objet Client d'Instagrapi.
-    :param username: Nom d'utilisateur du compte source.
-    :param reel_id: ID du Reel à republier.
+    :param cl: Instagrapi Client instance.
+    :param username: Username of the source account (for credits).
+    :param code: Shortcode of the Reel (the part after /reel/ in the URL).
     """
+    folder = media_folder("reels", code)
+    story_path = folder / "story_intro.mp4"
     try:
-        # Récupérer les informations de l'utilisateur
-        # user_info = cl.user_info_by_username(username)
-        # print(f"User info: {user_info}")
-
-        # Télécharger le Reel
-        media_pk =  cl.media_pk_from_code(code)
+        media_pk = cl.media_pk_from_code(code)
         media_info = cl.media_info(media_pk)
-        media_path = cl.video_download(media_info.id)
+        media_path = cl.video_download(media_info.pk, folder=folder)
         print(f"Downloaded Reel to {media_path}")
 
-        if media_info.video_duration > 15:
-            # Split the video into parts if it's longer than 15 seconds
-            os.makedirs(f"./videos/input/{code}", exist_ok=True)
-            output_dir = os.path.dirname(f"./videos/input/{code}")
-            split_filenames = split_video_for_stories(media_path, output_dir)
-            print(f"Split video into {len(split_filenames)} parts.")
-            # Upload each part to the story
+        # Keep only the introduction of the video
+        clip = VideoFileClip(str(media_path))
+        intro = clip.subclipped(0, min(INTRO_DURATION, clip.duration))
+        intro.write_videofile(str(story_path), codec="libx264", audio_codec="aac", fps=24)
+        clip.close()
 
-            for filename in split_filenames:
-                cl.video_upload_to_story(filename, f"Credits @{username}")
-                print(f"Uploaded {filename} to story.")
-            # Clean up split files
-            for filename in split_filenames:
-                os.remove(filename)
+        # Native "tap to watch" reel card linking to the full Reel. A small
+        # portrait card near the bottom so it doesn't cover the video.
+        reel_sticker = StoryMedia(
+            media_pk=int(media_info.pk),
+            user_id=int(media_info.user.pk),
+            media_code=code,
+            x=0.5, y=0.78, width=0.3, height=0.29,
+        )
+        story = cl.video_upload_to_story(
+            story_path,
+            medias=[reel_sticker],
+            **build_story_credits(media_info),  # @creator mention + location
+        )
+        save_metadata(folder, media_info, {"type": "story", "pk": str(story.pk), "file": str(story_path)})
+
+        # Instagram can silently drop stickers, so check what it actually kept
+        published = cl.private_request(f"media/{story.pk}/info/")["items"][0]
+        if published.get("story_feed_media"):
+            print(f"Reposted Reel intro to story with a sticker linking to the full Reel ({code}).")
         else:
-            # Load video and resize
-            clip = VideoFileClip(media_path) # .resize(height=1280).set_position("center")
-
-            # Trim the original clip before creating the composite
-            #if clip.duration > 15:
-            #    clip = clip.subclip(0, 15)  # ✅ safe here
-
-            # Create composite canvas
-            # final_clip = CompositeVideoClip([clip], size=(720, 1280))
-            clip = clip.set_duration(clip.duration)  # ✅ set matching duration
-
-            # Export final video
-            clip.write_videofile(f"{code}_story_final.mp4", codec="libx264", audio_codec="aac", fps=24)
-
-            cl.video_upload_to_story(
-                f"{code}_story_final.mp4",
-                f"Credits @{username}"
-            )     
-        print("Reposted Reel successfully.")
+            print("⚠️  Story posted, but Instagram did not keep the reel sticker.")
     except Exception as e:
         print(f"Error reposting Reel: {e}")
         return f"Error reposting Reel: {e}"
     return
 
 
-
 def main():
     cl = authenticate()
     target_username = input("Enter the username to fetch the Reel from: ").strip()
-    reel_id = input("Enter the Reel ID to repost: ").strip()
+    reel_id = input("Enter the Reel code to repost (from instagram.com/reel/<code>/): ").strip()
 
     print(f"Reposting Reel from @{target_username} with ID {reel_id}...")
     repost_reel(cl, target_username, reel_id)

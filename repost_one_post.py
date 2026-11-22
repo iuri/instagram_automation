@@ -1,7 +1,10 @@
 import os
 from dotenv import load_dotenv
 
-from utils import authenticate
+from utils import (
+    authenticate, media_folder, build_caption, build_usertags,
+    build_album_usertags, build_story_credits, save_metadata,
+)
 
 load_dotenv()
 ACCOUNT_USERNAME = os.environ.get("USERNAME")
@@ -42,7 +45,7 @@ def repost_media(cl, media):
     """
     print(f"Reposting media: {media}")
     # Download the story media
-    media_path = cl.media_download(media.pk)
+    media_path = cl.video_download(media.pk, folder=media_folder("posts", media.code))
     print(f"Downloaded story to {media_path}")
     exit()
     # Safely get caption if it exists, else use empty string
@@ -101,23 +104,32 @@ def main():
 
 
         # Repost based on type
+        folder = media_folder("posts", code)
         if media.media_type == 1:  # Photo
             # Download file
-            media_path = cl.photo_download(media.pk)
-            cl.photo_upload(
+            media_path = cl.photo_download(media.pk, folder=folder)
+            post = cl.photo_upload(
                 path=media_path,
-                caption=media.caption_text or ""
+                caption=build_caption(media),
+                usertags=build_usertags(media),
+                location=media.location,
             )
-            cl.photo_upload_to_story(path=media_path)
+            save_metadata(folder, media, {"type": "post", "url": f"https://www.instagram.com/p/{post.code}/"})
+            story = cl.photo_upload_to_story(path=media_path, **build_story_credits(media))
+            save_metadata(folder, media, {"type": "story", "pk": str(story.pk)})
             print("Reposted photo.")
         elif media.media_type == 8:  # Album/Carousel
-            media_paths = cl.album_download(media.pk)
-            cl.album_upload(
+            media_paths = cl.album_download(media.pk, folder=folder)
+            post = cl.album_upload(
                 paths=media_paths,
-                caption=media.caption_text or ""
+                caption=build_caption(media),
+                usertags=build_album_usertags(media),
+                location=media.location,
             )
+            save_metadata(folder, media, {"type": "album", "url": f"https://www.instagram.com/p/{post.code}/"})
             for path in media_paths:
-                cl.photo_upload_to_story(path=path)
+                story = cl.photo_upload_to_story(path=path, **build_story_credits(media))
+                save_metadata(folder, media, {"type": "story", "pk": str(story.pk), "file": str(path)})
             print("Reposted album.")
         else:
             print("Unsupported media type")

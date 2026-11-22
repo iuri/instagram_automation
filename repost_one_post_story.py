@@ -1,6 +1,6 @@
 import os
 from dotenv import load_dotenv
-from utils import authenticate
+from utils import authenticate, media_folder, build_story_credits, save_metadata
 
 load_dotenv()
 ACCOUNT_USERNAME = os.environ.get("USERNAME")
@@ -22,8 +22,11 @@ def main():
         # Repost based on type
         if media.media_type == 1:  # Photo
             # Download file
-            media_path = cl.photo_download(media.pk)
-            cl.photo_upload_to_story(path=media_path)
+            folder = media_folder("posts", code)
+            media_path = cl.photo_download(media.pk, folder=folder)
+            story = cl.photo_upload_to_story(path=media_path, **build_story_credits(media))
+            save_metadata(folder, media, {"type": "story", "pk": str(story.pk)})
+            print("Reposted photo to story.")
            
         else:
             print("Unsupported media type")
