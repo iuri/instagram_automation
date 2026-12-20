@@ -1,12 +1,20 @@
 import json
 import os
 import re
+import sys
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
 from instagrapi import Client
-from instagrapi.exceptions import TwoFactorRequired
+from instagrapi.exceptions import (
+    BadPassword,
+    ChallengeError,
+    ClientNeedsUpgradeError,
+    LoginRequired,
+    TwoFactorRequired,
+)
 from instagrapi.types import StoryLocation, StoryMention, Usertag
 
 import random
@@ -125,27 +133,105 @@ def save_metadata(folder, media, posted=None):
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False))
     return path
 
+TWO_FACTOR_METHODS = {
+    "1": ("totp", "authenticator app"),
+    "2": ("sms", "SMS"),
+    "3": ("backup_codes", "backup code"),
+}
+MAX_CODE_ATTEMPTS = 3
+
+
+def _two_factor_hint(result):
+    """Pick Instagram's readable error (e.g. "code is incorrect") out of a raw reply."""
+    action = result.get("layout", {}).get("bloks_payload", {}).get("action", "")
+    texts = re.findall(r'"([^"\\]{8,160})"', action if isinstance(action, str) else "")
+    return next((t for t in texts if " " in t and re.search(
+        r"\b(code|incorrect|expired|try again|wait)\b", t, re.I)), "")
+
+
+def complete_two_factor(cl, username, password, error):
+    """
+    Finish the login that asked for a 2FA code.
+
+    Calling cl.login() again with the code would start a *new* login, which
+    invalidates SMS codes, and instagrapi assumes an authenticator app when it
+    can't tell the method. So we continue the same login with the chosen method.
+    """
+    if not sys.stdin.isatty():
+        raise SystemExit("❌ Instagram wants a 2FA code. Log in from a terminal to refresh session.json.")
+
+    context = getattr(error, "two_step_verification_context", "")
+    if not context:  # other kinds of verification: leave it to instagrapi
+        code = input("Enter your 2FA verification code: ").strip()
+        cl.login(username, password, verification_code=code)
+        return
+
+    print("Instagram wants a 2FA code. Which method does your account use?")
+    for key, (_, label) in TWO_FACTOR_METHODS.items():
+        print(f"  {key}. {label}")
+    choice = ""
+    while choice not in TWO_FACTOR_METHODS:
+        choice = input("Choose 1, 2 or 3: ").strip()
+    method, label = TWO_FACTOR_METHODS[choice]
+
+    cl.bloks_two_step_verification_entrypoint(context)
+    cl.bloks_two_step_verification_method_picker(context)
+    cl.bloks_two_step_verification_select_method(context, selected_method=method)  # sends the SMS
+    if method == "backup_codes":
+        cl.bloks_two_step_verification_enter_backup_code(context)
+
+    for _ in range(MAX_CODE_ATTEMPTS):
+        code = re.sub(r"[\s-]+", "", input(f"Enter the newest code ({label}), or leave empty to cancel: "))
+        if not code:
+            break
+        result = cl.bloks_two_step_verification_verify_code(context, code, challenge=method)
+        if cl.bloks_apply_login_response(result):
+            cl.last_login = time.time()
+            cl.relogin_attempt = 0
+            return
+        print(f"⚠️  Code not accepted. {_two_factor_hint(result)}".rstrip())
+    raise SystemExit("❌ 2FA was not completed. Wait a while before trying again.")
+
+
 def authenticate():
+    """
+    Return a logged-in Client, reusing session.json when it is still valid.
+
+    Makes at most one password login per run: repeated failed logins make
+    Instagram more likely to lock the account.
+    """
     cl = Client()
     username = os.environ.get("USERNAME")
     password = os.environ.get("PASSWORD")
+    had_session = os.path.exists(SESSION_FILE)
 
-    # Reuse saved session if it exists
-    if os.path.exists(SESSION_FILE):
+    # Reuse the saved session. Only a real logout falls through to a password
+    # login; other errors (network, rate limit, checkpoint) are raised as they are.
+    if had_session:
+        cl.load_settings(SESSION_FILE)
         try:
-            cl.load_settings(SESSION_FILE)
-            cl.login(username, password)
+            cl.account_info()
             print("✅ Logged in from saved session.")
             return cl
-        except Exception:
-            print("⚠️  Session expired, logging in fresh...")
+        except LoginRequired:
+            print("⚠️  Instagram ended the saved session, logging in with password...")
 
-    # Fresh login
+    # relogin=True drops the dead session but keeps the same device identity
     try:
-        cl.login(username, password)
-    except TwoFactorRequired:
-        code = input("Enter your 2FA verification code: ").strip()
-        cl.login(username, password, verification_code=code)
+        try:
+            cl.login(username, password, relogin=had_session)
+        except TwoFactorRequired as e:
+            complete_two_factor(cl, username, password, e)
+    except (BadPassword, ChallengeError, ClientNeedsUpgradeError) as e:
+        raise SystemExit(
+            f"❌ Instagram refused the login ({type(e).__name__}: {e})\n\n"
+            "An 'out of date' message here does not necessarily mean instagrapi is old:\n"
+            "Instagram also sends it after refusing the normal login.\n"
+            "Before running this again:\n"
+            "  1. Open Instagram on your phone and approve any security or login alert.\n"
+            "  2. Check that the password in .env still works.\n"
+            "  3. Don't retry repeatedly; wait a few hours if it still fails."
+        ) from None
 
     # Save session for next time
     cl.dump_settings(SESSION_FILE)

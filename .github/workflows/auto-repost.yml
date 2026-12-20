@@ -1,0 +1,65 @@
+name: Daily auto-repost
+
+on:
+  schedule:
+    - cron: "0 9 * * *"   # every day at 09:00 UTC (GitHub may start it a bit late)
+  workflow_dispatch:       # "Run workflow" button in the Actions tab
+    inputs:
+      dry_run:
+        description: "Only list the reels that would be reposted"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write          # to commit state/reposted.json
+
+concurrency:
+  group: auto-repost       # never run two reposts at the same time
+  cancel-in-progress: false
+
+jobs:
+  repost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install --no-deps moviepy==2.2.1
+
+      - name: Restore Instagram session
+        env:
+          IG_SESSION: ${{ secrets.IG_SESSION }}
+        run: printf '%s' "$IG_SESSION" > session.json
+
+      - name: Repost reels
+        env:
+          USERNAME: ${{ secrets.IG_USERNAME }}
+          PASSWORD: ${{ secrets.IG_PASSWORD }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            python repost_auto.py --dry-run
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            python repost_auto.py --jitter 30   # random 0-30 min start delay
+          else
+            python repost_auto.py
+          fi
+
+      - name: Save repost history
+        if: always()
+        run: |
+          rm -f session.json
+          if [ -f state/reposted.json ] && [ -n "$(git status --porcelain state/)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state/reposted.json
+            git commit -m "Update repost history"
+            git push
+          fi

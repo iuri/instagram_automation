@@ -1,4 +1,17 @@
-moviepy>=2.1
-instagrapi>=3.2.19
-python-dotenv
-pydantic
+# Install with:
+#   pip install -r requirements.txt
+#   pip install --no-deps moviepy==2.2.1
+#
+# moviepy is installed separately with --no-deps because it declares
+# Pillow<12, while instagrapi 3.2.19 needs Pillow>=13. moviepy works fine
+# with Pillow 13 for what we use (trimming + text overlays).
+instagrapi==3.2.19
+pillow==13.0.0
+python-dotenv==1.2.2
+pydantic==2.14.4
+# moviepy's own dependencies
+decorator==4.4.2
+imageio==2.37.3
+imageio-ffmpeg==0.6.0
+numpy==2.4.4
+proglog==0.1.12

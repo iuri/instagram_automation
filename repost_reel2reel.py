@@ -3,6 +3,7 @@ import re
 from dotenv import load_dotenv
 
 from utils import authenticate, media_folder, build_caption, build_usertags, save_metadata
+from repost_reel2story import post_intro_story
 
 load_dotenv()
 ACCOUNT_USERNAME = os.environ.get("USERNAME")
@@ -99,6 +100,12 @@ def repost_reel(cl, username, code):
         save_metadata(folder, media_info, {"type": "reel", "url": reel_url})
         print("✅ Reel posted with credits and metadata!")
         print(f"Reel URL: {reel_url}")
+
+        # Promote the new reel with a story teaser pointing to it on our account
+        try:
+            post_intro_story(cl, media_path, folder, media_info, full_reel=media)
+        except Exception as e:
+            print(f"⚠️  Reel was posted, but the story failed: {e}")
 
 
     except Exception as e:
